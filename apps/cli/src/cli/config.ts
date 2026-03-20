@@ -6,6 +6,7 @@ import chalk from "chalk";
 import { type Clerc, Types } from "clerc";
 import { getRegisteredAgentNames, isValidAgentName, listAgentModels } from "../agents/loader";
 import { BLOOM_DIR } from "../commands/context";
+import { createApiKey, deleteApiKey, listApiKeys, revokeApiKey } from "../infra/api-keys";
 import {
   type AgentSection,
   getAgentConfig,
@@ -166,6 +167,51 @@ export function registerConfigCommands(cli: Clerc): Clerc {
       const discover = ctx.flags.discover as boolean;
       const save = ctx.flags.save as boolean;
       await cmdModels(agent, discover, save);
+    })
+    .command("config api-key create", "Create a new API key", {
+      parameters: [
+        {
+          key: "<name>",
+          description: "A descriptive name for the API key",
+        },
+      ],
+      help: { group: "system" },
+    })
+    .on("config api-key create", async (ctx) => {
+      const name = ctx.parameters.name as string;
+      await cmdApiKeyCreate(name);
+    })
+    .command("config api-key list", "List all API keys", {
+      help: { group: "system" },
+    })
+    .on("config api-key list", () => {
+      cmdApiKeyList();
+    })
+    .command("config api-key revoke", "Revoke an API key (deactivate without deleting)", {
+      parameters: [
+        {
+          key: "<id>",
+          description: "The API key ID to revoke",
+        },
+      ],
+      help: { group: "system" },
+    })
+    .on("config api-key revoke", (ctx) => {
+      const id = ctx.parameters.id as string;
+      cmdApiKeyRevoke(id);
+    })
+    .command("config api-key delete", "Permanently delete an API key", {
+      parameters: [
+        {
+          key: "<id>",
+          description: "The API key ID to delete",
+        },
+      ],
+      help: { group: "system" },
+    })
+    .on("config api-key delete", (ctx) => {
+      const id = ctx.parameters.id as string;
+      cmdApiKeyDelete(id);
     });
 }
 
@@ -375,5 +421,58 @@ async function cmdModels(agentName?: string, discover = false, save = false): Pr
   if (!discover) {
     console.log(chalk.dim("\nTip: Use --discover (-d) to fetch models from agent CLIs"));
     console.log(chalk.dim("     Use --save (-s) with --discover to save discovered models"));
+  }
+}
+
+// =============================================================================
+// API Key Command Handlers
+// =============================================================================
+
+async function cmdApiKeyCreate(name: string): Promise<void> {
+  const result = await createApiKey(name);
+  console.log(chalk.green("\nAPI key created successfully!\n"));
+  console.log(`  ${chalk.bold("Name:")}    ${chalk.cyan(result.key.name)}`);
+  console.log(`  ${chalk.bold("ID:")}      ${chalk.dim(result.key.id)}`);
+  console.log(`  ${chalk.bold("Key:")}     ${chalk.yellow(result.rawKey)}`);
+  console.log(chalk.dim("\n  Store this key securely - it will not be shown again."));
+  console.log(chalk.dim("  Use it with: Authorization: Bearer <key> or X-API-Key: <key>\n"));
+}
+
+function cmdApiKeyList(): void {
+  const keys = listApiKeys();
+  if (keys.length === 0) {
+    console.log(chalk.dim("\nNo API keys found. Create one with: bloom config api-key create <name>\n"));
+    return;
+  }
+
+  console.log(chalk.bold("\nAPI Keys:\n"));
+  for (const key of keys) {
+    const status = key.isActive ? chalk.green("active") : chalk.red("revoked");
+    const lastUsed = key.lastUsedAt ? key.lastUsedAt : "never";
+    console.log(`  ${chalk.bold(key.name)} ${chalk.dim(`(${key.keyPrefix})`)} [${status}]`);
+    console.log(`    ${chalk.dim("ID:")} ${key.id}`);
+    console.log(`    ${chalk.dim("Created:")} ${key.createdAt}`);
+    console.log(`    ${chalk.dim("Last used:")} ${lastUsed}`);
+    console.log();
+  }
+}
+
+function cmdApiKeyRevoke(id: string): void {
+  const revoked = revokeApiKey(id);
+  if (revoked) {
+    console.log(chalk.green(`API key ${chalk.dim(id)} revoked.`));
+  } else {
+    console.error(chalk.red(`API key not found or already revoked: ${id}`));
+    process.exit(1);
+  }
+}
+
+function cmdApiKeyDelete(id: string): void {
+  const deleted = deleteApiKey(id);
+  if (deleted) {
+    console.log(chalk.green(`API key ${chalk.dim(id)} permanently deleted.`));
+  } else {
+    console.error(chalk.red(`API key not found: ${id}`));
+    process.exit(1);
   }
 }

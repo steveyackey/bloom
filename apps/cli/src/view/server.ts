@@ -4,6 +4,8 @@
 
 import { type FSWatcher, watch } from "node:fs";
 import { dirname } from "node:path";
+import { createApiKey, deleteApiKey, listApiKeys, revokeApiKey } from "../infra/api-keys";
+import { authenticateRequest, unauthorizedResponse } from "../infra/auth";
 import { createLogger } from "../infra/logger";
 import { loadTasks } from "../tasks";
 import { buildTaskGraph, type TaskGraph } from "./graph";
@@ -70,6 +72,73 @@ async function reloadTasks() {
 async function handleRequest(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
+
+  // Add CORS headers for API routes
+  const corsHeaders: Record<string, string> = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, X-API-Key, Content-Type",
+  };
+
+  // Handle preflight
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  // --- API Key Management Routes (no auth required for initial setup) ---
+  if (path === "/api/api-keys" && req.method === "GET") {
+    const auth = await authenticateRequest(req);
+    if (!auth.authenticated) return unauthorizedResponse();
+    const keys = listApiKeys();
+    return Response.json({ keys }, { headers: corsHeaders });
+  }
+
+  if (path === "/api/api-keys" && req.method === "POST") {
+    const auth = await authenticateRequest(req);
+    if (!auth.authenticated) return unauthorizedResponse();
+    try {
+      const body = (await req.json()) as { name?: string };
+      const name = body.name?.trim();
+      if (!name) {
+        return Response.json({ error: "Name is required" }, { status: 400, headers: corsHeaders });
+      }
+      const result = await createApiKey(name);
+      return Response.json({ key: result.key, rawKey: result.rawKey }, { status: 201, headers: corsHeaders });
+    } catch (err) {
+      return Response.json(
+        { error: err instanceof Error ? err.message : String(err) },
+        { status: 500, headers: corsHeaders }
+      );
+    }
+  }
+
+  if (path.startsWith("/api/api-keys/") && path.endsWith("/revoke") && req.method === "POST") {
+    const auth = await authenticateRequest(req);
+    if (!auth.authenticated) return unauthorizedResponse();
+    const keyId = path.slice("/api/api-keys/".length, -"/revoke".length);
+    const revoked = revokeApiKey(keyId);
+    if (!revoked) {
+      return Response.json({ error: "Key not found or already revoked" }, { status: 404, headers: corsHeaders });
+    }
+    return Response.json({ success: true }, { headers: corsHeaders });
+  }
+
+  if (path.startsWith("/api/api-keys/") && req.method === "DELETE") {
+    const auth = await authenticateRequest(req);
+    if (!auth.authenticated) return unauthorizedResponse();
+    const keyId = path.slice("/api/api-keys/".length);
+    const deleted = deleteApiKey(keyId);
+    if (!deleted) {
+      return Response.json({ error: "Key not found" }, { status: 404, headers: corsHeaders });
+    }
+    return Response.json({ success: true }, { headers: corsHeaders });
+  }
+
+  // --- Authenticated API Routes ---
+  if (path.startsWith("/api/")) {
+    const auth = await authenticateRequest(req);
+    if (!auth.authenticated) return unauthorizedResponse();
+  }
 
   // API Routes
   if (path === "/api/tasks") {
@@ -149,6 +218,15 @@ async function handleRequest(req: Request): Promise<Response> {
   // Main UI
   if (path === "/" || path === "/index.html") {
     const html = renderHTML(state.graph, state.lastError);
+    return new Response(html, {
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+
+  // Settings / API Keys page
+  if (path === "/settings" || path === "/settings/api-keys") {
+    const { renderSettingsHTML } = await import("./settings-ui");
+    const html = renderSettingsHTML();
     return new Response(html, {
       headers: { "Content-Type": "text/html; charset=utf-8" },
     });
